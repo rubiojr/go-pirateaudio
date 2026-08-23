@@ -347,6 +347,22 @@ func (d *Device) DrawRAW(img image.Image) error {
 
 	bufferSize := max(d.transferSizeLocked(), 2)
 	data := make([]byte, 0, bufferSize)
+	if rgba, ok := img.(*image.RGBA); ok {
+		for y := 0; y < int(d.height); y++ {
+			for x := 0; x < int(d.width); x++ {
+				sourceX, sourceY := d.sourcePointLocked(x, y)
+				value := RGBATo565(rgba.RGBAAt(bounds.Min.X+sourceX, bounds.Min.Y+sourceY))
+				data = append(data, byte(value>>8), byte(value))
+				if len(data) == cap(data) {
+					if err := d.writeDataLocked(data); err != nil {
+						return err
+					}
+					data = data[:0]
+				}
+			}
+		}
+		return d.writeDataLocked(data)
+	}
 	for y := 0; y < int(d.height); y++ {
 		for x := 0; x < int(d.width); x++ {
 			sourceX, sourceY := d.sourcePointLocked(x, y)

@@ -30,6 +30,14 @@ type recordingConn struct {
 	maxTx  int
 }
 
+type discardConn struct{}
+
+func (discardConn) String() string               { return "discard SPI" }
+func (discardConn) Duplex() conn.Duplex          { return conn.Full }
+func (discardConn) Tx([]byte, []byte) error      { return nil }
+func (discardConn) TxPackets([]spi.Packet) error { return nil }
+func (discardConn) MaxTxSize() int               { return defaultTransferSize }
+
 func (c *recordingConn) String() string {
 	return "recording SPI"
 }
@@ -122,17 +130,28 @@ func TestFillRectangleFramesAndEncodesPixels(t *testing.T) {
 }
 
 func TestDrawRAWSupportsNonZeroBoundsAndFinalChunk(t *testing.T) {
-	device, connection, _ := newTestDevice(t, Opts{Width: 50, Height: 50})
-	img := image.NewRGBA(image.Rect(5, 7, 55, 57))
-	img.SetRGBA(5, 7, color.RGBA{R: 255, A: 255})
-	img.SetRGBA(54, 56, color.RGBA{B: 255, A: 255})
+	paths := []struct {
+		name  string
+		image func(*image.RGBA) image.Image
+	}{
+		{name: "RGBA", image: func(img *image.RGBA) image.Image { return img }},
+		{name: "generic", image: func(img *image.RGBA) image.Image { return struct{ image.Image }{img} }},
+	}
+	for _, path := range paths {
+		t.Run(path.name, func(t *testing.T) {
+			device, connection, _ := newTestDevice(t, Opts{Width: 50, Height: 50})
+			img := image.NewRGBA(image.Rect(5, 7, 55, 57))
+			img.SetRGBA(5, 7, color.RGBA{R: 255, A: 255})
+			img.SetRGBA(54, 56, color.RGBA{B: 255, A: 255})
 
-	require.NoError(t, device.DrawRAW(img))
-	require.Len(t, connection.writes, 7)
-	assert.Len(t, connection.writes[5].data, 4096)
-	assert.Len(t, connection.writes[6].data, 904)
-	assert.Equal(t, []byte{0xF8, 0x00}, connection.writes[5].data[:2])
-	assert.Equal(t, []byte{0x00, 0x1F}, connection.writes[6].data[902:])
+			require.NoError(t, device.DrawRAW(path.image(img)))
+			require.Len(t, connection.writes, 7)
+			assert.Len(t, connection.writes[5].data, 4096)
+			assert.Len(t, connection.writes[6].data, 904)
+			assert.Equal(t, []byte{0xF8, 0x00}, connection.writes[5].data[:2])
+			assert.Equal(t, []byte{0x00, 0x1F}, connection.writes[6].data[902:])
+		})
+	}
 }
 
 func TestSetRotationUpdatesBounds(t *testing.T) {
@@ -168,15 +187,88 @@ func TestDrawRAWRotatesCounterClockwise(t *testing.T) {
 	assert.Equal(t, []byte{0x07, 0xE0, 0xFF, 0xFF, 0xF8, 0x00, 0x00, 0x1F}, connection.writes[5].data)
 }
 
-func TestTransferLimitPreservesPixelAlignment(t *testing.T) {
-	device, connection, _ := newTestDevice(t, Opts{Width: 50, Height: 50})
-	connection.maxTx = 4095
-	img := image.NewRGBA(image.Rect(0, 0, 50, 50))
+func TestDrawRAWRGBAPathMatchesGenericPath(t *testing.T) {
+	rotations := []Rotation{ROTATION_NONE, ROTATION_90, ROTATION_180, ROTATION_270}
+	for _, rotation := range rotations {
+		t.Run(rotationName(rotation), func(t *testing.T) {
+			cfg := Opts{Width: 2, Height: 3, Rotation: rotation}
+			rgbaDevice, rgbaConnection, _ := newTestDevice(t, cfg)
+			genericDevice, genericConnection, _ := newTestDevice(t, cfg)
+			width, height := rgbaDevice.Size()
+			backing := image.NewRGBA(image.Rect(5, 7, 9+int(width), 11+int(height)))
+			rect := image.Rect(7, 9, 7+int(width), 9+int(height))
+			img := backing.SubImage(rect).(*image.RGBA)
+			for y := rect.Min.Y; y < rect.Max.Y; y++ {
+				for x := rect.Min.X; x < rect.Max.X; x++ {
+					img.SetRGBA(x, y, color.RGBA{R: uint8(x * 17), G: uint8(y * 19), B: uint8((x + y) * 13), A: 127})
+				}
+			}
 
-	require.NoError(t, device.DrawRAW(img))
-	require.Len(t, connection.writes, 7)
-	assert.Len(t, connection.writes[5].data, 4094)
-	assert.Len(t, connection.writes[6].data, 906)
+			require.NoError(t, rgbaDevice.DrawRAW(img))
+			require.NoError(t, genericDevice.DrawRAW(struct{ image.Image }{img}))
+			assert.Equal(t, genericConnection.writes, rgbaConnection.writes)
+		})
+	}
+	t.Run("chunked subimage", func(t *testing.T) {
+		cfg := Opts{Width: 50, Height: 50, Rotation: ROTATION_270}
+		rgbaDevice, rgbaConnection, _ := newTestDevice(t, cfg)
+		genericDevice, genericConnection, _ := newTestDevice(t, cfg)
+		rgbaConnection.maxTx = 4095
+		genericConnection.maxTx = 4095
+		backing := image.NewRGBA(image.Rect(5, 7, 59, 61))
+		rect := image.Rect(7, 9, 57, 59)
+		img := backing.SubImage(rect).(*image.RGBA)
+		for y := rect.Min.Y; y < rect.Max.Y; y++ {
+			for x := rect.Min.X; x < rect.Max.X; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: uint8(x * 17), G: uint8(y * 19), B: uint8((x + y) * 13), A: 127})
+			}
+		}
+
+		require.NoError(t, rgbaDevice.DrawRAW(img))
+		require.NoError(t, genericDevice.DrawRAW(struct{ image.Image }{img}))
+		assert.Equal(t, genericConnection.writes, rgbaConnection.writes)
+	})
+}
+
+func TestTransferLimitPreservesPixelAlignment(t *testing.T) {
+	paths := []struct {
+		name  string
+		image func(*image.RGBA) image.Image
+	}{
+		{name: "RGBA", image: func(img *image.RGBA) image.Image { return img }},
+		{name: "generic", image: func(img *image.RGBA) image.Image { return struct{ image.Image }{img} }},
+	}
+	for _, path := range paths {
+		t.Run(path.name, func(t *testing.T) {
+			device, connection, _ := newTestDevice(t, Opts{Width: 50, Height: 50})
+			connection.maxTx = 4095
+			img := image.NewRGBA(image.Rect(0, 0, 50, 50))
+
+			require.NoError(t, device.DrawRAW(path.image(img)))
+			require.Len(t, connection.writes, 7)
+			assert.Len(t, connection.writes[5].data, 4094)
+			assert.Len(t, connection.writes[6].data, 906)
+		})
+	}
+}
+
+func TestDrawRAWPropagatesSPIErrors(t *testing.T) {
+	paths := []struct {
+		name  string
+		image func(*image.RGBA) image.Image
+	}{
+		{name: "RGBA", image: func(img *image.RGBA) image.Image { return img }},
+		{name: "generic", image: func(img *image.RGBA) image.Image { return struct{ image.Image }{img} }},
+	}
+	for _, path := range paths {
+		t.Run(path.name, func(t *testing.T) {
+			device, connection, _ := newTestDevice(t, Opts{Width: 50, Height: 50})
+			connection.failAt = 6
+
+			err := device.DrawRAW(path.image(image.NewRGBA(image.Rect(0, 0, 50, 50))))
+			assert.ErrorContains(t, err, "SPI failure")
+		})
+	}
 }
 
 func TestOperationsPropagateSPIErrors(t *testing.T) {
@@ -201,6 +293,22 @@ func TestDrawRAWRejectsWrongDimensions(t *testing.T) {
 
 	err := device.DrawRAW(image.NewRGBA(image.Rect(0, 0, 1, 2)))
 	assert.ErrorContains(t, err, "image is 1x2, display is 2x2")
+}
+
+func BenchmarkDrawRAW(b *testing.B) {
+	// Isolate pixel conversion; physical frame rate remains bounded by SPI speed.
+	dc := &gpiotest.Pin{N: "dc"}
+	device, err := newST7789Device(discardConn{}, dc, DefaultOpts, func(time.Duration) {})
+	require.NoError(b, err)
+	img := image.NewRGBA(image.Rect(0, 0, 240, 240))
+	b.SetBytes(240 * 240 * 2)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := device.DrawRAW(img); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func TestPowerControlsPanelAndBacklight(t *testing.T) {
@@ -233,6 +341,10 @@ func TestRGBATo565(t *testing.T) {
 			assert.Equal(t, test.want, RGBATo565(test.color))
 		})
 	}
+}
+
+func rotationName(rotation Rotation) string {
+	return []string{"none", "90", "180", "270"}[rotation%4]
 }
 
 func commandBytes(writes []spiWrite) []byte {
