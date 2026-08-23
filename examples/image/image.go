@@ -2,20 +2,15 @@
 package main
 
 import (
-	"fmt"
 	"image/color"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/rubiojr/go-pirateaudio/display"
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: %s <img-path>\n", os.Args[0])
-		os.Exit(1)
-	}
-
 	dsp, err := display.Init()
 	if err != nil {
 		panic(err)
@@ -25,7 +20,11 @@ func main() {
 	// Set the screen color to white
 	dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
 
-	img, err := os.Open(os.Args[1])
+	path, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	img, err := os.Open(filepath.Join(path, "logo.png"))
 	if err != nil {
 		log.Fatal(err)
 	}
