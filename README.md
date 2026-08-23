@@ -55,6 +55,18 @@ sudo apt install fonts-roboto-unhinted fonts-dejavu-core
 
 Alternatively, set `textview.Options.FontPath` to another TrueType font file.
 
+## Raspberry Pi Zero builds
+
+The original Raspberry Pi Zero and Zero W use an ARMv6 CPU with hardware
+floating point. Build specifically for it so waveform and graphics math use the
+VFP unit instead of software floating point:
+
+```shell
+GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=0 go build -trimpath -o pirate-synth ./examples/synth
+```
+
+Use `GOARM=5` only for ARM targets without VFP support.
+
 ## Audio
 
 The `audio` package plays [`beep.Streamer`](https://pkg.go.dev/github.com/gopxl/beep/v2#Streamer)
