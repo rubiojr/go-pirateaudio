@@ -160,10 +160,10 @@ func (t *TextView) drawText(text string) {
 }
 
 func (t *TextView) DrawChars(text string) error {
-	drawn := ""
+	var drawn strings.Builder
 	for _, s := range text {
-		drawn += string(s)
-		if err := t.Draw(drawn); err != nil {
+		drawn.WriteString(string(s))
+		if err := t.Draw(drawn.String()); err != nil {
 			return err
 		}
 		t.clearContext()

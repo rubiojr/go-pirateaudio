@@ -345,10 +345,7 @@ func (d *Device) DrawRAW(img image.Image) error {
 		return err
 	}
 
-	bufferSize := d.transferSizeLocked()
-	if bufferSize < 2 {
-		bufferSize = 2
-	}
+	bufferSize := max(d.transferSizeLocked(), 2)
 	data := make([]byte, 0, bufferSize)
 	for y := 0; y < int(d.height); y++ {
 		for x := 0; x < int(d.width); x++ {
@@ -415,8 +412,8 @@ func (d *Device) rotateRGB565Locked(width, height int16, data []byte) []byte {
 		return data
 	}
 	rotated := make([]byte, len(data))
-	for sourceY := int16(0); sourceY < height; sourceY++ {
-		for sourceX := int16(0); sourceX < width; sourceX++ {
+	for sourceY := range height {
+		for sourceX := range width {
 			var destinationX, destinationY, destinationWidth int16
 			switch d.rotation {
 			case ROTATION_90:
@@ -534,24 +531,15 @@ func (d *Device) sendCommandLocked(command byte, data []byte) error {
 }
 
 func (d *Device) writeColorLocked(count int, pixel uint16) error {
-	maximum := d.transferSizeLocked() / 2
-	if maximum < 1 {
-		maximum = 1
-	}
-	chunkPixels := count
-	if chunkPixels > maximum {
-		chunkPixels = maximum
-	}
+	maximum := max(d.transferSizeLocked()/2, 1)
+	chunkPixels := min(count, maximum)
 	data := make([]byte, chunkPixels*2)
 	for i := 0; i < len(data); i += 2 {
 		data[i] = byte(pixel >> 8)
 		data[i+1] = byte(pixel)
 	}
 	for count > 0 {
-		pixels := chunkPixels
-		if pixels > count {
-			pixels = count
-		}
+		pixels := min(chunkPixels, count)
 		if err := d.writeDataLocked(data[:pixels*2]); err != nil {
 			return err
 		}
@@ -569,10 +557,7 @@ func (d *Device) writeDataLocked(data []byte) error {
 	}
 	chunkSize := d.transferSizeLocked()
 	for start := 0; start < len(data); start += chunkSize {
-		end := start + chunkSize
-		if end > len(data) {
-			end = len(data)
-		}
+		end := min(start+chunkSize, len(data))
 		if err := d.conn.Tx(data[start:end], nil); err != nil {
 			return fmt.Errorf("st7789: send data at byte %d: %w", start, err)
 		}
