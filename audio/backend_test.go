@@ -91,6 +91,31 @@ func TestMixerPlayersMixAndClip(t *testing.T) {
 	assert.Equal(t, int32(math.MinInt32), sampleToInt32(samples[0][1]))
 }
 
+func TestMixerPreservesBeepChunkSize(t *testing.T) {
+	source := &recordingStreamer{}
+	output := &alsaOutput{players: make(map[*mixerPlayer]struct{})}
+	_, err := output.Play(source, 1)
+	require.NoError(t, err)
+
+	output.mixMu.Lock()
+	n, ok := output.mixer.Stream(make([][2]float64, mixerChunkSize*2+1))
+	output.mixMu.Unlock()
+
+	assert.Equal(t, mixerChunkSize*2+1, n)
+	assert.True(t, ok)
+	assert.Equal(t, []int{mixerChunkSize, mixerChunkSize, 1}, source.sizes)
+}
+
+func TestMixerToleratesClearToEmptyDuringStream(t *testing.T) {
+	var mixer reusableMixer
+	mixer.Add(&clearingStreamer{mixer: &mixer})
+
+	assert.NotPanics(t, func() {
+		mixer.Stream(make([][2]float64, 1))
+	})
+	assert.Zero(t, mixer.Len())
+}
+
 func TestOutputPeriodSize(t *testing.T) {
 	periodSize, err := outputPeriodSize(DefaultOptions)
 	require.NoError(t, err)
@@ -273,6 +298,37 @@ func TestSampleToInt32(t *testing.T) {
 	assert.Zero(t, sampleToInt32(0))
 }
 
+func BenchmarkMixerStream(b *testing.B) {
+	for _, voices := range []int{1, 4} {
+		b.Run(fmt.Sprintf("%d_voice", voices), func(b *testing.B) {
+			b.Run("beep", func(b *testing.B) {
+				benchmarkMixerStream(b, &beep.Mixer{}, voices)
+			})
+			b.Run("reusable", func(b *testing.B) {
+				benchmarkMixerStream(b, &reusableMixer{}, voices)
+			})
+		})
+	}
+}
+
+type streamMixer interface {
+	Add(...beep.Streamer)
+	Stream([][2]float64) (int, bool)
+}
+
+func benchmarkMixerStream(b *testing.B, mixer streamMixer, voices int) {
+	for range voices {
+		mixer.Add(testMixerPlayer(constant([2]float64{0.5, -0.5}), 0.2))
+	}
+	samples := make([][2]float64, defaultPeriodSize)
+	b.SetBytes(int64(len(samples) * 16))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		mixer.Stream(samples)
+	}
+}
+
 func testMixerPlayer(stream beep.Streamer, volume float64) *mixerPlayer {
 	output := &alsaOutput{players: make(map[*mixerPlayer]struct{})}
 	player := &mixerPlayer{
@@ -294,6 +350,28 @@ type fakePCM struct {
 	waitFunc     func(int) (bool, error)
 	prepareCalls int
 }
+
+type recordingStreamer struct {
+	sizes []int
+}
+
+func (s *recordingStreamer) Stream(samples [][2]float64) (int, bool) {
+	s.sizes = append(s.sizes, len(samples))
+	return len(samples), true
+}
+
+func (*recordingStreamer) Err() error { return nil }
+
+type clearingStreamer struct {
+	mixer *reusableMixer
+}
+
+func (s *clearingStreamer) Stream([][2]float64) (int, bool) {
+	s.mixer.Clear()
+	return 0, false
+}
+
+func (*clearingStreamer) Err() error { return nil }
 
 func (p *fakePCM) Write(data any) (int, error) {
 	if p.writeFunc != nil {

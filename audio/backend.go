@@ -57,7 +57,7 @@ type alsaOutput struct {
 	closeErr error
 
 	mixMu   sync.Mutex
-	mixer   beep.Mixer
+	mixer   reusableMixer
 	players map[*mixerPlayer]struct{}
 }
 
