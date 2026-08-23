@@ -293,15 +293,24 @@ func (p *mixerPlayer) Stream(samples [][2]float64) (int, bool) {
 	}
 
 	targetVolume := p.volume
-	step := 0.0
-	if n > 0 {
-		step = (targetVolume - p.currentVolume) / float64(n)
-	}
-	volume := p.currentVolume
-	for i := range samples[:n] {
-		volume += step
-		samples[i][0] *= volume
-		samples[i][1] *= volume
+	if targetVolume == p.currentVolume {
+		if targetVolume != 1 {
+			for i := range samples[:n] {
+				samples[i][0] *= targetVolume
+				samples[i][1] *= targetVolume
+			}
+		}
+	} else {
+		step := 0.0
+		if n > 0 {
+			step = (targetVolume - p.currentVolume) / float64(n)
+		}
+		volume := p.currentVolume
+		for i := range samples[:n] {
+			volume += step
+			samples[i][0] *= volume
+			samples[i][1] *= volume
+		}
 	}
 	p.currentVolume = targetVolume
 

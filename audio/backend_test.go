@@ -52,6 +52,30 @@ func TestMixerPlayerRampsVolume(t *testing.T) {
 	}, samples)
 }
 
+func TestMixerPlayerKeepsStableVolume(t *testing.T) {
+	tests := []struct {
+		name     string
+		volume   float64
+		expected [2]float64
+	}{
+		{name: "unity", volume: 1, expected: [2]float64{1, -0.5}},
+		{name: "attenuated", volume: 0.5, expected: [2]float64{0.5, -0.25}},
+		{name: "muted", volume: 0, expected: [2]float64{}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			player := testMixerPlayer(constant([2]float64{1, -0.5}), test.volume)
+			samples := make([][2]float64, 1)
+
+			n, ok := player.Stream(samples)
+
+			assert.Equal(t, 1, n)
+			assert.True(t, ok)
+			assert.Equal(t, test.expected, samples[0])
+		})
+	}
+}
+
 func TestMixerPlayerStopRampsToSilence(t *testing.T) {
 	player := testMixerPlayer(constant([2]float64{1, 1}), 1)
 	player.Stop()
@@ -307,6 +331,38 @@ func BenchmarkMixerStream(b *testing.B) {
 			b.Run("reusable", func(b *testing.B) {
 				benchmarkMixerStream(b, &reusableMixer{}, voices)
 			})
+		})
+	}
+}
+
+func BenchmarkMixerPlayerVolume(b *testing.B) {
+	tests := []struct {
+		name          string
+		volume        float64
+		currentVolume float64
+		ramping       bool
+	}{
+		{name: "unity", volume: 1, currentVolume: 1},
+		{name: "attenuated", volume: 0.2, currentVolume: 0.2},
+		{name: "ramping", volume: 1, currentVolume: 0, ramping: true},
+	}
+	for _, test := range tests {
+		b.Run(test.name, func(b *testing.B) {
+			player := testMixerPlayer(constant([2]float64{0.5, -0.5}), test.volume)
+			player.currentVolume = test.currentVolume
+			samples := make([][2]float64, defaultPeriodSize)
+			n, ok := player.Stream(samples)
+			require.Equal(b, len(samples), n)
+			require.True(b, ok)
+			b.SetBytes(int64(len(samples) * 16))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if test.ramping {
+					player.currentVolume = test.currentVolume
+				}
+				player.Stream(samples)
+			}
 		})
 	}
 }
