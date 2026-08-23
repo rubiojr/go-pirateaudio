@@ -195,6 +195,7 @@ import (
 
 func main() {
 	opts := textview.DefaultOpts
+	opts.FontSize = 20
 	opts.FGColor = textview.GREEN
 	tv, err := textview.OpenWithOptions(opts)
 	if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"time"
 
@@ -8,26 +9,36 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() (err error) {
 	opts := textview.DefaultOpts
+	opts.FontSize = 20
 	opts.FGColor = textview.GREEN
 	tv, err := textview.OpenWithOptions(opts)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	defer tv.Close()
+	defer func() {
+		err = errors.Join(err, tv.Close())
+	}()
 	if err := tv.Draw(""); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	time.Sleep(3 * time.Second)
 	if err := tv.DrawChars("Wake up, Neo..."); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	time.Sleep(3 * time.Second)
 	if err := tv.DrawChars("The Matrix has you..."); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	time.Sleep(3 * time.Second)
 	if err := tv.DrawChars("Follow the white rabbit."); err != nil {
-		log.Fatal(err)
+		return err
 	}
+	return nil
 }
