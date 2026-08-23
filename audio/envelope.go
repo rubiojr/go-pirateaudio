@@ -49,7 +49,7 @@ func Envelope(source beep.Streamer, sampleRate beep.SampleRate, gate time.Durati
 	if gateFrames > math.MaxInt-releaseFrames {
 		return nil, errors.New("audio envelope duration is too large")
 	}
-	return &envelopeStreamer{
+	stream := &envelopeStreamer{
 		source:        source,
 		gateFrames:    gateFrames,
 		attackFrames:  attackFrames,
@@ -57,7 +57,18 @@ func Envelope(source beep.Streamer, sampleRate beep.SampleRate, gate time.Durati
 		releaseFrames: releaseFrames,
 		sustain:       envelope.Sustain,
 		remaining:     gateFrames + releaseFrames,
-	}, nil
+	}
+	if attackFrames > 0 {
+		stream.attackSlope = 1 / float64(attackFrames)
+	}
+	if decayFrames > 0 {
+		stream.decaySlope = (1 - stream.sustain) / float64(decayFrames)
+	}
+	stream.releaseStart = stream.heldLevel(gateFrames)
+	if releaseFrames > 0 {
+		stream.releaseSlope = stream.releaseStart / float64(releaseFrames)
+	}
+	return stream, nil
 }
 
 type envelopeStreamer struct {
@@ -69,6 +80,10 @@ type envelopeStreamer struct {
 	decayFrames   int
 	releaseFrames int
 	sustain       float64
+	attackSlope   float64
+	decaySlope    float64
+	releaseStart  float64
+	releaseSlope  float64
 	err           error
 	done          bool
 }
@@ -115,17 +130,17 @@ func (s *envelopeStreamer) level(position int) float64 {
 		return 0
 	}
 	releasePosition := position - s.gateFrames
-	return s.heldLevel(s.gateFrames) * (1 - float64(releasePosition)/float64(s.releaseFrames))
+	// Stream caps position before releasePosition reaches releaseFrames.
+	return s.releaseStart - float64(releasePosition)*s.releaseSlope
 }
 
 func (s *envelopeStreamer) heldLevel(position int) float64 {
-	if s.attackFrames > 0 && position < s.attackFrames {
-		return float64(position) / float64(s.attackFrames)
+	if position < s.attackFrames {
+		return float64(position) * s.attackSlope
 	}
 	position -= s.attackFrames
-	if s.decayFrames > 0 && position < s.decayFrames {
-		progress := float64(position) / float64(s.decayFrames)
-		return 1 - (1-s.sustain)*progress
+	if position < s.decayFrames {
+		return 1 - float64(position)*s.decaySlope
 	}
 	return s.sustain
 }
