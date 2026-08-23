@@ -81,3 +81,29 @@ func TestRecordVisualEvent(t *testing.T) {
 		t.Fatalf("recorded state = %+v", current)
 	}
 }
+
+func TestSynthRendererRestoresBackground(t *testing.T) {
+	now := time.Unix(100, 0)
+	idleState := visualState{latest: -1, sampleRate: int(audio.DefaultSampleRate)}
+	renderer := newSynthRenderer()
+	idle := append([]byte(nil), renderer.draw(idleState, now).Pix...)
+	activeState := visualState{latest: 1, sampleRate: int(audio.DefaultSampleRate)}
+	activeState.pressed[1] = now
+	renderer.draw(activeState, now)
+	restored := renderer.draw(idleState, now)
+	if !bytes.Equal(idle, restored.Pix) {
+		t.Fatal("idle frame retained pixels from active frame")
+	}
+}
+
+func BenchmarkDrawSynthFrame(b *testing.B) {
+	now := time.Unix(100, 0)
+	current := visualState{latest: 1, sampleRate: int(audio.DefaultSampleRate)}
+	current.pressed[1] = now
+	renderer := newSynthRenderer()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		renderer.draw(current, now)
+	}
+}

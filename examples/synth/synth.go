@@ -51,6 +51,13 @@ type visualState struct {
 	sampleRate int
 }
 
+// synthRenderer owns one mutable frame and is used by a single render loop.
+type synthRenderer struct {
+	background *image.RGBA
+	frame      *image.RGBA
+	context    *gg.Context
+}
+
 var (
 	accentColor = color.RGBA{R: 61, G: 220, B: 188, A: 255}
 	synthNotes  = [noteCount]synthNote{
@@ -186,7 +193,8 @@ func playNote(engine *audio.Engine, note synthNote, envelope audio.ADSR) error {
 
 func renderDisplay(ctx context.Context, dsp *display.Display, events <-chan noteEvent, sampleRate int) error {
 	current := visualState{latest: -1, sampleRate: sampleRate}
-	if err := dsp.DrawRAW(drawSynthFrame(current, time.Now())); err != nil {
+	renderer := newSynthRenderer()
+	if err := dsp.DrawRAW(renderer.draw(current, time.Now())); err != nil {
 		return err
 	}
 
@@ -213,7 +221,7 @@ func renderDisplay(ctx context.Context, dsp *display.Display, events <-chan note
 			}
 			now := time.Now()
 			animating = true
-			if err := dsp.DrawRAW(drawSynthFrame(current, now)); err != nil {
+			if err := dsp.DrawRAW(renderer.draw(current, now)); err != nil {
 				log.Printf("update display: %v", err)
 			}
 		case now := <-ticker.C:
@@ -221,7 +229,7 @@ func renderDisplay(ctx context.Context, dsp *display.Display, events <-chan note
 				continue
 			}
 			animating = hasActiveAnimation(current, now)
-			if err := dsp.DrawRAW(drawSynthFrame(current, now)); err != nil {
+			if err := dsp.DrawRAW(renderer.draw(current, now)); err != nil {
 				log.Printf("update display: %v", err)
 			}
 		}
@@ -238,7 +246,21 @@ func recordVisualEvent(current *visualState, noteIndex int, now time.Time) bool 
 }
 
 func drawSynthFrame(current visualState, now time.Time) *image.RGBA {
-	canvas := image.NewRGBA(image.Rect(0, 0, displaySize, displaySize))
+	return newSynthRenderer().draw(current, now)
+}
+
+func newSynthRenderer() *synthRenderer {
+	background := image.NewRGBA(image.Rect(0, 0, displaySize, displaySize))
+	drawSynthBackground(background)
+	frame := image.NewRGBA(background.Bounds())
+	return &synthRenderer{
+		background: background,
+		frame:      frame,
+		context:    gg.NewContextForRGBA(frame),
+	}
+}
+
+func drawSynthBackground(canvas *image.RGBA) {
 	dc := gg.NewContextForRGBA(canvas)
 	background := color.RGBA{R: 7, G: 10, B: 23, A: 255}
 	panel := color.RGBA{R: 14, G: 21, B: 42, A: 255}
@@ -272,6 +294,16 @@ func drawSynthFrame(current visualState, now time.Time) *image.RGBA {
 		dc.DrawLine(20, y, 220, y)
 	}
 	dc.Stroke()
+}
+
+func (r *synthRenderer) draw(current visualState, now time.Time) *image.RGBA {
+	// The returned frame remains valid only until the next synchronous draw.
+	copy(r.frame.Pix, r.background.Pix)
+	canvas := r.frame
+	dc := r.context
+	panel := color.RGBA{R: 14, G: 21, B: 42, A: 255}
+	muted := color.RGBA{R: 90, G: 105, B: 135, A: 255}
+	white := color.RGBA{R: 239, G: 244, B: 255, A: 255}
 
 	waveColor := accentColor
 	pulse := 0.0
