@@ -6,7 +6,38 @@ Go module to control Pimoroni's Pirate Audio LCD and buttons.
 
 ![gadget.jpg](gadget.jpg)
 
-Head over to [the official Pirate Audio GitHub repository](https://github.com/pimoroni/pirate-audio) to configure your Raspberry to be able to use this library. You'll need the `config.txt` changes mentioned in the README.
+## Raspberry Pi OS setup
+
+The display uses SPI0 with chip select 1 (`/dev/spidev0.1`). Enable SPI and
+reboot before running the examples:
+
+```shell
+sudo raspi-config nonint do_spi 0
+sudo reboot
+```
+
+After reboot, verify that the required device exists:
+
+```shell
+ls -l /dev/spidev0.1
+```
+
+If configuring SPI manually, add `dtparam=spi=on` to
+`/boot/firmware/config.txt` on current Raspberry Pi OS releases, or
+`/boot/config.txt` on older releases. See the
+[official Pirate Audio repository](https://github.com/pimoroni/pirate-audio)
+for the remaining hardware configuration.
+
+The `textview` package loads Roboto Medium or falls back to DejaVu Sans Mono
+and DejaVu Sans. Install the packages that provide those fonts on Raspberry Pi
+OS:
+
+```shell
+sudo apt update
+sudo apt install fonts-roboto-unhinted fonts-dejavu-core
+```
+
+Alternatively, set `textview.Options.FontPath` to another TrueType font file.
 
 ## ST7789
 
