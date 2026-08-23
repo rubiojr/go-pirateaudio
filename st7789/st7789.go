@@ -60,6 +60,8 @@ type Device struct {
 	columnOffset int16
 	isBGR        bool
 	sleep        func(time.Duration)
+	// conn.Tx consumes transfer synchronously before this buffer is reused.
+	transfer []byte
 }
 
 // NewSPI connects and initializes an ST7789 display.
@@ -346,7 +348,10 @@ func (d *Device) DrawRAW(img image.Image) error {
 	}
 
 	bufferSize := max(d.transferSizeLocked(), 2)
-	data := make([]byte, 0, bufferSize)
+	if cap(d.transfer) < bufferSize {
+		d.transfer = make([]byte, 0, bufferSize)
+	}
+	data := d.transfer[:0:bufferSize]
 	if rgba, ok := img.(*image.RGBA); ok {
 		for y := 0; y < int(d.height); y++ {
 			for x := 0; x < int(d.width); x++ {

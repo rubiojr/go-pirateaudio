@@ -271,6 +271,16 @@ func TestDrawRAWPropagatesSPIErrors(t *testing.T) {
 	}
 }
 
+func TestDrawRAWReusesTransferBuffer(t *testing.T) {
+	device, _, _ := newTestDevice(t, Opts{Width: 2, Height: 2})
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	require.NoError(t, device.DrawRAW(img))
+	first := &device.transfer[:1][0]
+
+	require.NoError(t, device.DrawRAW(img))
+	assert.Same(t, first, &device.transfer[:1][0])
+}
+
 func TestOperationsPropagateSPIErrors(t *testing.T) {
 	device, connection, _ := newTestDevice(t, Opts{Width: 2, Height: 2})
 	connection.failAt = 1
@@ -296,11 +306,12 @@ func TestDrawRAWRejectsWrongDimensions(t *testing.T) {
 }
 
 func BenchmarkDrawRAW(b *testing.B) {
-	// Isolate pixel conversion; physical frame rate remains bounded by SPI speed.
+	// Measure steady-state conversion; physical frame rate remains bounded by SPI.
 	dc := &gpiotest.Pin{N: "dc"}
 	device, err := newST7789Device(discardConn{}, dc, DefaultOpts, func(time.Duration) {})
 	require.NoError(b, err)
 	img := image.NewRGBA(image.Rect(0, 0, 240, 240))
+	require.NoError(b, device.DrawRAW(img))
 	b.SetBytes(240 * 240 * 2)
 	b.ReportAllocs()
 	b.ResetTimer()
