@@ -1,381 +1,602 @@
 package st7789
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
-	"log"
+	"sync"
 	"time"
 
 	"periph.io/x/conn/v3"
 	"periph.io/x/conn/v3/gpio"
-	"periph.io/x/conn/v3/gpio/gpioreg"
 	"periph.io/x/conn/v3/physic"
 	"periph.io/x/conn/v3/spi"
 )
 
-// DefaultOpts is the recommended default options.
+const defaultTransferSize = 4096
+const maxEncodedImageSize = 16 << 20
+
+// DefaultOpts contains the Pirate Audio display defaults.
 var DefaultOpts = Opts{
-	Width:    240,
-	Height:   240,
-	Rotation: ROTATION_NONE,
+	Width:     240,
+	Height:    240,
+	Rotation:  ROTATION_270,
+	SPIClock:  physic.Frequency(SPI_CLOCK_HZ) * physic.Hertz,
+	Inversion: true,
 }
 
-// Opts defines the options for the device.
+// Opts defines the display configuration.
 type Opts struct {
-	Width    int16
-	Height   int16
-	Rotation Rotation
+	Width        int16
+	Height       int16
+	Rotation     Rotation
+	RowOffset    int16
+	ColumnOffset int16
+	SPIClock     physic.Frequency
+	Backlight    gpio.PinOut
+	BGR          bool
+	Inversion    bool
 }
 
-func NewSPI(port spi.Port, dataComm gpio.PinOut, opts *Opts) (*Device, error) {
-	if dataComm == gpio.INVALID {
-		return nil, errors.New("ssd1306: use nil for dc to use 3-wire mode, do not use gpio.INVALID")
-	}
-	bits := 8
-	if err := dataComm.Out(gpio.Low); err != nil {
-		return nil, err
-	}
-	conn, err := port.Connect(80*physic.MegaHertz, spi.Mode0, bits)
-	if err != nil {
-		return nil, err
-	}
-
-	pin := gpioreg.ByName("GPIO13")
-	if err = pin.Out(gpio.Low); err != nil {
-		panic(err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if err = pin.Out(gpio.High); err != nil {
-		panic(err)
-	}
-
-	return newST7789Device(conn, opts, dataComm)
-}
-
+// Device controls an ST7789 display over SPI.
 type Device struct {
-	conn     conn.Conn
-	dataComm gpio.PinOut
-	rect     image.Rectangle
+	mu sync.Mutex
 
-	rotation                      Rotation
-	width                         int16
-	height                        int16
-	rowOffsetCfg, rowOffset       int16
-	columnOffset, columnOffsetCfg int16
-	isBGR                         bool
-	batchLength                   int32
-	backlight                     gpio.PinIO
+	conn      conn.Conn
+	dataComm  gpio.PinOut
+	backlight gpio.PinOut
+	rect      image.Rectangle
+
+	rotation     Rotation
+	width        int16
+	height       int16
+	rowOffset    int16
+	columnOffset int16
+	isBGR        bool
+	sleep        func(time.Duration)
 }
 
-func (d *Device) String() string {
-	return fmt.Sprintf("st7789.Device{%s, %s, %s}", d.conn, d.dataComm, d.rect.Max)
-}
-
-// Bounds implements display.Drawer. Min is guaranteed to be {0, 0}.
-func (d *Device) Bounds() image.Rectangle {
-	return d.rect
-}
-
-// PowerOff the display
-func (d *Device) PowerOff() error {
-	return d.backlight.Out(gpio.Low)
-}
-
-// PowerOn the display
-func (d *Device) PowerOn() error {
-	return d.backlight.Out(gpio.High)
-}
-
-// Invert the display (black on white vs white on black).
-func (d *Device) Invert(blackOnWhite bool) {
-	b := byte(0xA6)
-	if blackOnWhite {
-		b = 0xA7
+// NewSPI connects and initializes an ST7789 display.
+func NewSPI(port spi.Port, dataComm gpio.PinOut, opts *Opts) (*Device, error) {
+	if port == nil {
+		return nil, errors.New("st7789: SPI port is nil")
 	}
-	d.Command(b)
+	if !validPin(dataComm) {
+		return nil, errors.New("st7789: data/command pin is unavailable")
+	}
+
+	cfg := DefaultOpts
+	if opts != nil {
+		cfg = *opts
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errors.New("st7789: width and height must be positive")
+	}
+	if cfg.Width > 240 || cfg.Height > 320 || cfg.ColumnOffset < 0 || cfg.RowOffset < 0 ||
+		int(cfg.ColumnOffset)+int(cfg.Width) > 240 || int(cfg.RowOffset)+int(cfg.Height) > 320 {
+		return nil, errors.New("st7789: dimensions or offsets exceed controller RAM")
+	}
+	if cfg.SPIClock <= 0 {
+		cfg.SPIClock = physic.Frequency(SPI_CLOCK_HZ) * physic.Hertz
+	}
+
+	connection, err := port.Connect(cfg.SPIClock, spi.Mode0, 8)
+	if err != nil {
+		return nil, fmt.Errorf("st7789: connect SPI: %w", err)
+	}
+	return newST7789Device(connection, dataComm, cfg, time.Sleep)
 }
 
-func newST7789Device(conn conn.Conn, opts *Opts, dataComm gpio.PinOut) (*Device, error) {
+func newST7789Device(connection conn.Conn, dataComm gpio.PinOut, cfg Opts, sleep func(time.Duration)) (*Device, error) {
+	if connection == nil {
+		return nil, errors.New("st7789: SPI connection is nil")
+	}
+	if !validPin(dataComm) {
+		return nil, errors.New("st7789: data/command pin is unavailable")
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+
 	d := &Device{
-		conn:        conn,
-		dataComm:    dataComm,
-		rect:        image.Rect(0, 0, int(opts.Width), int(opts.Height)),
-		rotation:    opts.Rotation,
-		width:       opts.Width,
-		height:      opts.Height,
-		batchLength: int32(opts.Width),
-		backlight:   gpioreg.ByName("GPIO13"),
+		conn:         connection,
+		dataComm:     dataComm,
+		backlight:    cfg.Backlight,
+		rotation:     cfg.Rotation % 4,
+		width:        cfg.Width,
+		height:       cfg.Height,
+		rowOffset:    cfg.RowOffset,
+		columnOffset: cfg.ColumnOffset,
+		isBGR:        cfg.BGR,
+		sleep:        sleep,
 	}
-	d.batchLength = d.batchLength & 1
+	d.updateBoundsLocked()
 
-	d.Command(SWRESET)
-	time.Sleep(150 * time.Millisecond)
+	if err := d.dataComm.Out(gpio.Low); err != nil {
+		return nil, fmt.Errorf("st7789: configure data/command pin: %w", err)
+	}
+	if validPin(d.backlight) {
+		if err := d.backlight.Out(gpio.Low); err != nil {
+			return nil, fmt.Errorf("st7789: disable backlight: %w", err)
+		}
+	}
 
-	d.Command(MADCTL)
-	d.Data(MADCTL_MX_RL | MADCTL_MV_REV | MADCTL_ML_BT)
-
-	d.Command(PORCTRL)
-	d.SendData(defaultPorchControl())
-
-	d.Command(COLMOD)
-	d.Data(COLMOD_CTRL_65K)
-
-	d.Command(GCTRL)
-	d.Data(defaultGateControl())
-
-	d.Command(VCOMS)
-	d.Data(defaulVCOMSOffsetSet())
-
-	d.Command(LCMCTRL)
-	d.Data(LCMCTRL_XBGR | LCMCTRL_XMH | LMCTRL_XMV)
-
-	d.Command(VDVVRHEN)
-	d.Data(VDVVRHEN_CMDEN_WRITE)
-
-	d.Command(VRHS)
-	d.Data(defaultVRHSet())
-
-	d.Command(VDVS)
-	d.Data(defaultVDVSet())
-
-	d.Command(PWCTRL1)
-	d.SendData(defaultPowerCtrl())
-
-	d.Command(FRCTRL2)
-	d.Data(FRAMERATE_60)
-
-	d.Command(PVGAMCTRL)
-	d.SendData(defaultPositiveGammaCtrl())
-
-	d.Command(NVGAMCTRL)
-	d.SendData(defaultNegativeGammaCtrl())
-
-	d.Command(INVON)
-
-	d.Command(SLPOUT)
-
-	d.Command(DISPON)
-
+	if err := d.initializeLocked(cfg.Inversion); err != nil {
+		return nil, err
+	}
+	if validPin(d.backlight) {
+		if err := d.backlight.Out(gpio.High); err != nil {
+			return nil, fmt.Errorf("st7789: enable backlight: %w", err)
+		}
+	}
 	return d, nil
 }
 
-func (d *Device) SetWindow() {
-	x1 := d.width - 1
-	y1 := d.height - 1
-	y0 := 0
-	x0 := 0
-
-	d.Command(CASET)
-	d.Data(byte(x0 >> 8))
-	d.Data(byte(x0 & 0xFF))
-	d.Data(byte(x1 >> 8))
-	d.Data(byte(x1 & 0xFF))
-
-	d.Command(RASET)
-	d.Data(byte(y0 >> 8))
-	d.Data(byte(y0 & 0xFF))
-	d.Data(byte(y1 >> 8))
-	d.Data(byte(y1 & 0xFF))
-
-	d.Command(RAMWR)
-	d.Data(0x89)
+func validPin(pin gpio.PinOut) bool {
+	return pin != nil && pin != gpio.INVALID
 }
 
-func (d *Device) SendData(c []byte) error {
-	if err := d.dataComm.Out(gpio.High); err != nil {
+func (d *Device) initializeLocked(inversion bool) error {
+	if err := d.sendCommandLocked(SWRESET, nil); err != nil {
 		return err
 	}
-	return d.conn.Tx(c, nil)
-}
+	d.sleep(150 * time.Millisecond)
 
-func (d *Device) SendCommand(c []byte) error {
-	if err := d.dataComm.Out(gpio.Low); err != nil {
-		return err
+	commands := []struct {
+		command byte
+		data    []byte
+	}{
+		{PORCTRL, defaultPorchControl()},
+		{COLMOD, []byte{COLMOD_RGB_65K | COLMOD_CTRL_65K}},
+		{GCTRL, []byte{defaultGateControl()}},
+		{VCOMS, []byte{defaultVCOMSOffsetSet()}},
+		{LCMCTRL, []byte{LCMCTRL_XBGR | LCMCTRL_XMH | LCMCTRL_XMV}},
+		{VDVVRHEN, []byte{VDVVRHEN_CMDEN_WRITE}},
+		{VRHS, []byte{defaultVRHSet()}},
+		{VDVS, []byte{defaultVDVSet()}},
+		{PWCTRL1, defaultPowerCtrl()},
+		{FRCTRL2, []byte{FRAMERATE_60}},
+		{PVGAMCTRL, defaultPositiveGammaCtrl()},
+		{NVGAMCTRL, defaultNegativeGammaCtrl()},
 	}
-	return d.conn.Tx(c, nil)
-}
-
-// FillRectangle fills a rectangle at a given coordinates with a color
-func (d *Device) FillRectangle(x, y, width, height int16, c color.RGBA) error {
-	k, i := d.Size()
-	if x < 0 || y < 0 || width <= 0 || height <= 0 ||
-		x >= k || (x+width) > k || y >= i || (y+height) > i {
-		return errors.New("rectangle coordinates outside display area")
-	}
-	d.SetWindow()
-	c565 := RGBATo565(c)
-	c1 := uint8(c565)
-	c2 := uint8(c565 >> 8)
-
-	data := make([]uint8, d.PixelCount())
-	for i := int32(0); i < int32(d.width); i++ {
-		data[i*2] = c1
-		data[i*2+1] = c2
-	}
-	j := int32(width) * int32(height)
-	for j > 0 {
-		if j >= int32(d.height) {
-			d.SendData(data)
-		} else {
-			d.SendData(data[:j*2])
+	for _, command := range commands {
+		if err := d.sendCommandLocked(command.command, command.data); err != nil {
+			return err
 		}
-		j -= int32(d.height)
 	}
+	if err := d.setMemoryAccessLocked(); err != nil {
+		return err
+	}
+	if inversion {
+		if err := d.sendCommandLocked(INVON, nil); err != nil {
+			return err
+		}
+	} else if err := d.sendCommandLocked(INVOFF, nil); err != nil {
+		return err
+	}
+	if err := d.sendCommandLocked(SLPOUT, nil); err != nil {
+		return err
+	}
+	d.sleep(120 * time.Millisecond)
+	if err := d.sendCommandLocked(NORON, nil); err != nil {
+		return err
+	}
+	if err := d.sendCommandLocked(DISPON, nil); err != nil {
+		return err
+	}
+	d.sleep(100 * time.Millisecond)
 	return nil
 }
 
-// Size returns the current size of the display.
+func (d *Device) String() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return fmt.Sprintf("st7789.Device{%s, %s, %s}", d.conn, d.dataComm, d.rect.Max)
+}
+
+// Bounds returns the logical display bounds.
+func (d *Device) Bounds() image.Rectangle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rect
+}
+
+// Size returns the logical display dimensions for the current rotation.
 func (d *Device) Size() (int16, int16) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sizeLocked()
+}
+
+func (d *Device) sizeLocked() (int16, int16) {
 	if d.rotation == ROTATION_NONE || d.rotation == ROTATION_180 {
 		return d.width, d.height
 	}
 	return d.height, d.width
 }
 
-// PixelCount returns the number of pixels in the display
+func (d *Device) updateBoundsLocked() {
+	width, height := d.sizeLocked()
+	d.rect = image.Rect(0, 0, int(width), int(height))
+}
+
+// PixelCount returns the number of visible pixels.
 func (d *Device) PixelCount() uint32 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return uint32(d.width) * uint32(d.height)
 }
 
-// RGBATo565 converts a color.RGBA to uint16 used in the display (bits r:5, g:6, b:5)
-func RGBATo565(c color.RGBA) uint16 {
-	r, g, b, _ := c.RGBA()
-	return uint16((r & 0xF800) +
-		((g & 0xFC00) >> 5) +
-		((b & 0xF800) >> 11))
+func (d *Device) setWindowLocked(x, y, width, height int16) error {
+	x, y, width, height = d.transformRectangleLocked(x, y, width, height)
+	x += d.columnOffset
+	y += d.rowOffset
+	x1 := x + width - 1
+	y1 := y + height - 1
+	if err := d.sendCommandLocked(CASET, []byte{byte(x >> 8), byte(x), byte(x1 >> 8), byte(x1)}); err != nil {
+		return err
+	}
+	if err := d.sendCommandLocked(RASET, []byte{byte(y >> 8), byte(y), byte(y1 >> 8), byte(y1)}); err != nil {
+		return err
+	}
+	return d.sendCommandLocked(RAMWR, nil)
 }
 
-// SetPixel sets a pixel in the screen
-func (d *Device) SetPixel(x int16, y int16, c color.RGBA) {
-	if x < 0 || y < 0 ||
-		(((d.rotation == ROTATION_NONE || d.rotation == ROTATION_180) && (x >= d.width || y >= d.height)) ||
-			((d.rotation == ROTATION_90 || d.rotation == ROTATION_270) && (x >= d.height || y >= d.width))) {
-		return
+// FillRectangle fills a rectangle with one color.
+func (d *Device) FillRectangle(x, y, width, height int16, c color.RGBA) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.validateRectangleLocked(x, y, width, height); err != nil {
+		return err
 	}
-	d.FillRectangle(x, y, 1, 1, c)
-}
-
-// FillScreen fills the screen with a given color
-func (d *Device) FillScreen(c color.RGBA) {
-	if d.rotation == ROTATION_NONE || d.rotation == ROTATION_180 {
-		d.FillRectangle(0, 0, d.width, d.height, c)
-	} else {
-		d.FillRectangle(0, 0, d.height, d.width, c)
-	}
-}
-
-// SetRotation changes the rotation of the device (clock-wise)
-func (d *Device) SetRotation(rotation Rotation) {
-	madctl := uint8(0)
-	vscsad := verticalScrollOffset(0)
-	switch rotation % 4 {
-	case ROTATION_NONE:
-		madctl = MADCTL_MX_RL | MADCTL_MY_TB | MADCTL_MV_REV
-		d.rowOffset = d.rowOffsetCfg
-		d.columnOffset = d.columnOffsetCfg
-	case ROTATION_90:
-		madctl = MADCTL_MX_RL | MADCTL_MY_BT | MADCTL_MV_NORM
-		vscsad = verticalScrollOffset(320 - int(d.width))
-		d.rowOffset = d.columnOffsetCfg
-		d.columnOffset = d.rowOffsetCfg
-	case ROTATION_180:
-		madctl = MADCTL_MX_LR | MADCTL_MY_BT | MADCTL_MV_REV
-		vscsad = verticalScrollOffset(320 - int(d.width))
-		d.rowOffset = 0
-		d.columnOffset = 0
-	case ROTATION_270:
-		madctl = MADCTL_MX_LR | MADCTL_MY_TB | MADCTL_MV_NORM
-		d.rowOffset = 0
-		d.columnOffset = 0
-	}
-	if d.isBGR {
-		madctl |= MADCTL_BGR
+	if err := d.setWindowLocked(x, y, width, height); err != nil {
+		return err
 	}
 
-	// Set the display orientation
-	d.Command(MADCTL)
-	d.Data(madctl)
-
-	// Set vertical scroll offset so that images are located correctly on 240x240 displays
-	d.Command(VSCSAD)
-	d.SendData(vscsad)
+	return d.writeColorLocked(int(width)*int(height), RGBATo565(c))
 }
 
-// IsBGR changes the color mode (RGB/BGR)
-func (d *Device) IsBGR(bgr bool) {
-	d.isBGR = bgr
-}
-
-// InverColors inverts the colors of the screen
-func (d *Device) InvertColors(invert bool) {
-	if invert {
-		d.Command(INVON)
-	} else {
-		d.Command(INVOFF)
+func (d *Device) validateRectangleLocked(x, y, width, height int16) error {
+	displayWidth, displayHeight := d.sizeLocked()
+	if x < 0 || y < 0 || width <= 0 || height <= 0 ||
+		x >= displayWidth || int(x)+int(width) > int(displayWidth) ||
+		y >= displayHeight || int(y)+int(height) > int(displayHeight) {
+		return errors.New("st7789: rectangle coordinates outside display area")
 	}
+	return nil
 }
 
-// Command sends a command to the device
-func (d *Device) Command(cmd uint8) {
-	d.SendCommand([]byte{cmd})
+// SetPixel sets one display pixel.
+func (d *Device) SetPixel(x, y int16, c color.RGBA) error {
+	return d.FillRectangle(x, y, 1, 1, c)
 }
 
-// Data sends data to the device
-func (d *Device) Data(data uint8) {
-	d.SendData([]byte{data})
+// FillScreen fills the logical display with one color.
+func (d *Device) FillScreen(c color.RGBA) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	width, height := d.sizeLocked()
+	if err := d.setWindowLocked(0, 0, width, height); err != nil {
+		return err
+	}
+	return d.writeColorLocked(int(width)*int(height), RGBATo565(c))
 }
 
-// DrawFastVLine draws a vertical line faster than using SetPixel
-func (d *Device) DrawFastVLine(x, y0, y1 int16, c color.RGBA) {
+// DrawFastVLine draws a vertical line.
+func (d *Device) DrawFastVLine(x, y0, y1 int16, c color.RGBA) error {
 	if y0 > y1 {
 		y0, y1 = y1, y0
 	}
-	d.FillRectangle(x, y0, 1, y1-y0+1, c)
+	return d.FillRectangle(x, y0, 1, y1-y0+1, c)
 }
 
-// DrawFastHLine draws a horizontal line faster than using SetPixel
-func (d *Device) DrawFastHLine(x0, x1, y int16, c color.RGBA) {
+// DrawFastHLine draws a horizontal line.
+func (d *Device) DrawFastHLine(x0, x1, y int16, c color.RGBA) error {
 	if x0 > x1 {
 		x0, x1 = x1, x0
 	}
-	d.FillRectangle(x0, y, x1-x0+1, 1, c)
+	return d.FillRectangle(x0, y, x1-x0+1, 1, c)
 }
 
-func (d *Device) DrawImage(reader io.Reader) {
-	d.SetWindow()
-	img, _, err := image.Decode(reader)
+// DrawImage decodes and draws a full-screen image.
+func (d *Device) DrawImage(reader io.Reader) error {
+	encoded, err := io.ReadAll(io.LimitReader(reader, maxEncodedImageSize+1))
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("st7789: read image: %w", err)
+	}
+	if len(encoded) > maxEncodedImageSize {
+		return fmt.Errorf("st7789: encoded image exceeds %d bytes", maxEncodedImageSize)
+	}
+	configuration, _, err := image.DecodeConfig(bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("st7789: decode image configuration: %w", err)
+	}
+	width, height := d.Size()
+	if configuration.Width != int(width) || configuration.Height != int(height) {
+		return fmt.Errorf("st7789: image is %dx%d, display is %dx%d", configuration.Width, configuration.Height, width, height)
+	}
+	img, _, err := image.Decode(bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("st7789: decode image: %w", err)
+	}
+	return d.DrawRAW(img)
+}
+
+// DrawRAW draws an image matching the logical display dimensions.
+func (d *Device) DrawRAW(img image.Image) error {
+	if img == nil {
+		return errors.New("st7789: image is nil")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	width, height := d.sizeLocked()
+	bounds := img.Bounds()
+	if bounds.Dx() != int(width) || bounds.Dy() != int(height) {
+		return fmt.Errorf("st7789: image is %dx%d, display is %dx%d", bounds.Dx(), bounds.Dy(), width, height)
+	}
+	if err := d.setWindowLocked(0, 0, width, height); err != nil {
+		return err
 	}
 
-	d.DrawRAW(img)
-}
-
-func (d *Device) DrawRAW(img image.Image) {
-	d.SetWindow()
-	rect := img.Bounds()
-	rgbaimg := image.NewRGBA(rect)
-	draw.Draw(rgbaimg, rect, img, rect.Min, draw.Src)
-
-	np := []uint8{}
-	for i := 0; i < int(d.width); i++ {
-		for j := 0; j < int(d.height); j++ {
-			rgba := rgbaimg.At(rect.Min.X+int(d.width)-i, rect.Min.Y+j).(color.RGBA)
-			c565 := RGBATo565(rgba)
-			c1 := uint8(c565)
-			c2 := uint8(c565 >> 8)
-			np = append(np, c1, c2)
+	bufferSize := d.transferSizeLocked()
+	if bufferSize < 2 {
+		bufferSize = 2
+	}
+	data := make([]byte, 0, bufferSize)
+	for y := 0; y < int(d.height); y++ {
+		for x := 0; x < int(d.width); x++ {
+			sourceX, sourceY := d.sourcePointLocked(x, y)
+			pixel := color.RGBAModel.Convert(img.At(bounds.Min.X+sourceX, bounds.Min.Y+sourceY)).(color.RGBA)
+			value := RGBATo565(pixel)
+			data = append(data, byte(value>>8), byte(value))
+			if len(data) == cap(data) {
+				if err := d.writeDataLocked(data); err != nil {
+					return err
+				}
+				data = data[:0]
+			}
 		}
 	}
+	return d.writeDataLocked(data)
+}
 
-	for i := 0; i < len(np); i += 4096 {
-		d.SendData(np[i : i+4096])
+// DrawRGB565 writes a big-endian RGB565 rectangle atomically.
+func (d *Device) DrawRGB565(x, y, width, height int16, data []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.validateRectangleLocked(x, y, width, height); err != nil {
+		return err
 	}
+	want := int(width) * int(height) * 2
+	if len(data) != want {
+		return fmt.Errorf("st7789: RGB565 data has %d bytes, want %d", len(data), want)
+	}
+	if err := d.setWindowLocked(x, y, width, height); err != nil {
+		return err
+	}
+	return d.writeDataLocked(d.rotateRGB565Locked(width, height, data))
+}
+
+func (d *Device) transformRectangleLocked(x, y, width, height int16) (int16, int16, int16, int16) {
+	switch d.rotation {
+	case ROTATION_90:
+		return d.width - y - height, x, height, width
+	case ROTATION_180:
+		return d.width - x - width, d.height - y - height, width, height
+	case ROTATION_270:
+		return y, d.height - x - width, height, width
+	default:
+		return x, y, width, height
+	}
+}
+
+func (d *Device) sourcePointLocked(x, y int) (int, int) {
+	switch d.rotation {
+	case ROTATION_90:
+		return y, int(d.width) - 1 - x
+	case ROTATION_180:
+		return int(d.width) - 1 - x, int(d.height) - 1 - y
+	case ROTATION_270:
+		return int(d.height) - 1 - y, x
+	default:
+		return x, y
+	}
+}
+
+func (d *Device) rotateRGB565Locked(width, height int16, data []byte) []byte {
+	if d.rotation == ROTATION_NONE {
+		return data
+	}
+	rotated := make([]byte, len(data))
+	for sourceY := int16(0); sourceY < height; sourceY++ {
+		for sourceX := int16(0); sourceX < width; sourceX++ {
+			var destinationX, destinationY, destinationWidth int16
+			switch d.rotation {
+			case ROTATION_90:
+				destinationX, destinationY, destinationWidth = height-1-sourceY, sourceX, height
+			case ROTATION_180:
+				destinationX, destinationY, destinationWidth = width-1-sourceX, height-1-sourceY, width
+			case ROTATION_270:
+				destinationX, destinationY, destinationWidth = sourceY, width-1-sourceX, height
+			}
+			source := (int(sourceY)*int(width) + int(sourceX)) * 2
+			destination := (int(destinationY)*int(destinationWidth) + int(destinationX)) * 2
+			copy(rotated[destination:destination+2], data[source:source+2])
+		}
+	}
+	return rotated
+}
+
+// SetRotation changes the display rotation clockwise.
+func (d *Device) SetRotation(rotation Rotation) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rotation = rotation % 4
+	d.updateBoundsLocked()
+	return nil
+}
+
+func (d *Device) setMemoryAccessLocked() error {
+	// Pimoroni uses this fixed orientation and rotates source pixels in software.
+	madctl := byte(MADCTL_MX_RL | MADCTL_MV_REV | MADCTL_ML_BT)
+	if d.isBGR {
+		madctl |= MADCTL_BGR
+	}
+	return d.sendCommandLocked(MADCTL, []byte{madctl})
+}
+
+// IsBGR changes the display color order and reapplies the current rotation.
+func (d *Device) IsBGR(bgr bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.isBGR = bgr
+	return d.setMemoryAccessLocked()
+}
+
+// InvertColors enables or disables display inversion.
+func (d *Device) InvertColors(invert bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if invert {
+		return d.sendCommandLocked(INVON, nil)
+	}
+	return d.sendCommandLocked(INVOFF, nil)
+}
+
+// Invert is retained as an alias for InvertColors.
+// Deprecated: use InvertColors.
+func (d *Device) Invert(blackOnWhite bool) error {
+	return d.InvertColors(blackOnWhite)
+}
+
+// PowerOff turns off the panel and backlight while retaining display RAM.
+func (d *Device) PowerOff() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if validPin(d.backlight) {
+		if err := d.backlight.Out(gpio.Low); err != nil {
+			return fmt.Errorf("st7789: disable backlight: %w", err)
+		}
+	}
+	if err := d.sendCommandLocked(DISPOFF, nil); err != nil {
+		return err
+	}
+	if err := d.sendCommandLocked(SLPIN, nil); err != nil {
+		return err
+	}
+	d.sleep(5 * time.Millisecond)
+	return nil
+}
+
+// PowerOn wakes the panel and enables the backlight.
+func (d *Device) PowerOn() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.sendCommandLocked(SLPOUT, nil); err != nil {
+		return err
+	}
+	d.sleep(120 * time.Millisecond)
+	if err := d.sendCommandLocked(DISPON, nil); err != nil {
+		return err
+	}
+	if validPin(d.backlight) {
+		if err := d.backlight.Out(gpio.High); err != nil {
+			return fmt.Errorf("st7789: enable backlight: %w", err)
+		}
+	}
+	return nil
+}
+
+func (d *Device) sendCommandLocked(command byte, data []byte) error {
+	if err := d.dataComm.Out(gpio.Low); err != nil {
+		return fmt.Errorf("st7789: select command mode: %w", err)
+	}
+	if err := d.conn.Tx([]byte{command}, nil); err != nil {
+		return fmt.Errorf("st7789: command 0x%02x: %w", command, err)
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if err := d.dataComm.Out(gpio.High); err != nil {
+		return fmt.Errorf("st7789: select data mode: %w", err)
+	}
+	if err := d.conn.Tx(data, nil); err != nil {
+		return fmt.Errorf("st7789: data for command 0x%02x: %w", command, err)
+	}
+	return nil
+}
+
+func (d *Device) writeColorLocked(count int, pixel uint16) error {
+	maximum := d.transferSizeLocked() / 2
+	if maximum < 1 {
+		maximum = 1
+	}
+	chunkPixels := count
+	if chunkPixels > maximum {
+		chunkPixels = maximum
+	}
+	data := make([]byte, chunkPixels*2)
+	for i := 0; i < len(data); i += 2 {
+		data[i] = byte(pixel >> 8)
+		data[i+1] = byte(pixel)
+	}
+	for count > 0 {
+		pixels := chunkPixels
+		if pixels > count {
+			pixels = count
+		}
+		if err := d.writeDataLocked(data[:pixels*2]); err != nil {
+			return err
+		}
+		count -= pixels
+	}
+	return nil
+}
+
+func (d *Device) writeDataLocked(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	if err := d.dataComm.Out(gpio.High); err != nil {
+		return fmt.Errorf("st7789: select data mode: %w", err)
+	}
+	chunkSize := d.transferSizeLocked()
+	for start := 0; start < len(data); start += chunkSize {
+		end := start + chunkSize
+		if end > len(data) {
+			end = len(data)
+		}
+		if err := d.conn.Tx(data[start:end], nil); err != nil {
+			return fmt.Errorf("st7789: send data at byte %d: %w", start, err)
+		}
+	}
+	return nil
+}
+
+func (d *Device) transferSizeLocked() int {
+	chunkSize := defaultTransferSize
+	if limits, ok := d.conn.(conn.Limits); ok {
+		if maximum := limits.MaxTxSize(); maximum > 0 && maximum < chunkSize {
+			chunkSize = maximum
+		}
+	}
+	if chunkSize > 1 && chunkSize%2 != 0 {
+		chunkSize--
+	}
+	if chunkSize <= 0 {
+		chunkSize = 1
+	}
+	return chunkSize
+}
+
+// RGBATo565 converts an RGBA color to RGB565.
+func RGBATo565(c color.RGBA) uint16 {
+	return uint16(c.R&0xF8)<<8 | uint16(c.G&0xFC)<<3 | uint16(c.B)>>3
 }

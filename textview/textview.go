@@ -1,6 +1,8 @@
 package textview
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -13,13 +15,13 @@ import (
 type TextView struct {
 	FontSize         int // font size
 	LineSep          int // distance between lines in pixels
-	vpos             uint8
-	hpos             uint8
+	vpos             int
+	hpos             int
 	dc               *gg.Context
 	width            int
 	margin           int
 	dsp              *display.Display
-	fontPath         string
+	ownsDisplay      bool
 	fgColor, bgColor Color
 }
 
@@ -42,32 +44,76 @@ var YELLOW = Color{255, 255, 0}
 var GREEN = Color{0, 255, 0}
 
 func New() *TextView {
-	return NewWithOptions(DefaultOpts)
-}
-
-func NewWithOptions(opts Options) *TextView {
-	tv := &TextView{FontSize: opts.FontSize}
-	tv.LineSep = 2
-	tv.vpos = uint8(tv.FontSize)
-	tv.margin = 2
-	tv.hpos = uint8(tv.margin)
-	tv.width = 240
-	tv.dc = gg.NewContext(tv.width, tv.width)
-	tv.loadFont(opts.FontPath)
-	tv.clearContext()
-	tv.bgColor = opts.BGColor
-	tv.fgColor = opts.FGColor
-
-	var err error
-	tv.dsp, err = display.Init()
+	tv, err := Open()
 	if err != nil {
 		panic(err)
 	}
-
 	return tv
 }
 
-func (t *TextView) loadFont(path string) {
+func NewWithOptions(opts Options) *TextView {
+	tv, err := OpenWithOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	return tv
+}
+
+// Open creates a text view and returns initialization errors to the caller.
+func Open() (*TextView, error) {
+	return OpenWithOptions(DefaultOpts)
+}
+
+// OpenWithOptions creates a configured text view.
+func OpenWithOptions(opts Options) (*TextView, error) {
+	tv, err := build(opts)
+	if err != nil {
+		return nil, err
+	}
+	tv.dsp, err = display.Init()
+	if err != nil {
+		return nil, err
+	}
+	tv.ownsDisplay = true
+	return tv, nil
+}
+
+// OpenWithDisplay creates a text view using an existing display.
+// Closing the text view does not close the supplied display.
+func OpenWithDisplay(dsp *display.Display, opts Options) (*TextView, error) {
+	if dsp == nil {
+		return nil, errors.New("textview: display is nil")
+	}
+	tv, err := build(opts)
+	if err != nil {
+		return nil, err
+	}
+	tv.dsp = dsp
+	return tv, nil
+}
+
+func build(opts Options) (*TextView, error) {
+	if opts.FontSize <= 0 {
+		return nil, errors.New("textview: font size must be positive")
+	}
+	tv := &TextView{FontSize: opts.FontSize}
+	tv.LineSep = 2
+	tv.vpos = tv.FontSize
+	tv.margin = 2
+	tv.hpos = tv.margin
+	tv.width = 240
+	tv.dc = gg.NewContext(tv.width, tv.width)
+	tv.bgColor = opts.BGColor
+	tv.fgColor = opts.FGColor
+	if err := tv.loadFont(opts.FontPath); err != nil {
+		return nil, err
+	}
+	tv.clearContext()
+
+	return tv, nil
+}
+
+func (t *TextView) loadFont(path string) error {
 	fonts := []string{
 		path,
 		"/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Medium.ttf",
@@ -75,22 +121,23 @@ func (t *TextView) loadFont(path string) {
 		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 	}
 
-	floaded := false
+	var loadErr error
 	for _, f := range fonts {
 		if f == "" {
 			continue
 		}
 		if _, err := os.Stat(f); err == nil {
 			if err := t.dc.LoadFontFace(f, float64(t.FontSize)); err != nil {
-				panic(err)
+				loadErr = errors.Join(loadErr, fmt.Errorf("load %s: %w", f, err))
+				continue
 			}
-			floaded = true
-			break
+			return nil
 		}
 	}
-	if !floaded {
-		panic("could not load a valid TTF font")
+	if loadErr != nil {
+		return fmt.Errorf("textview: could not load a TTF font: %w", loadErr)
 	}
+	return errors.New("textview: could not find a TTF font")
 }
 
 func (t *TextView) drawText(text string) {
@@ -103,23 +150,26 @@ func (t *TextView) drawText(text string) {
 	}
 
 	if !strings.Contains(text, "\n") {
-		if t.vpos >= uint8(t.width) {
+		if t.vpos >= t.width {
 			t.clearContext()
-			t.vpos = uint8(t.FontSize)
+			t.vpos = t.FontSize
 		}
 		t.dc.DrawString(text, float64(t.margin), float64(t.vpos))
-		t.vpos += uint8(t.FontSize + t.LineSep)
+		t.vpos += t.FontSize + t.LineSep
 	}
 }
 
-func (t *TextView) DrawChars(text string) {
+func (t *TextView) DrawChars(text string) error {
 	drawn := ""
 	for _, s := range text {
 		drawn += string(s)
-		t.Draw(drawn)
+		if err := t.Draw(drawn); err != nil {
+			return err
+		}
 		t.clearContext()
 		time.Sleep(50 * time.Millisecond)
 	}
+	return nil
 }
 
 func (t *TextView) clearContext() {
@@ -129,24 +179,36 @@ func (t *TextView) clearContext() {
 	t.dc.SetRGB255(t.fgColor[0], t.fgColor[1], t.fgColor[2])
 }
 
-func (t *TextView) Draw(text string) {
+func (t *TextView) Draw(text string) error {
 	t.drawText(text)
-	t.drawToDisplay(text)
+	err := t.drawToDisplay()
 	t.resetPos()
+	return err
 }
 
 func (t *TextView) resetPos() {
-	t.vpos = uint8(t.FontSize)
-	t.hpos = uint8(t.margin)
+	t.vpos = t.FontSize
+	t.hpos = t.margin
 }
 
-func (t *TextView) drawToDisplay(text string) {
-	t.dsp.DrawRAW(t.dc.Image())
+func (t *TextView) drawToDisplay() error {
+	return t.dsp.DrawRAW(t.dc.Image())
 }
 
-func (t *TextView) DrawFrames(textFrames []string) {
+func (t *TextView) DrawFrames(textFrames []string) error {
 	for _, f := range textFrames {
-		t.Draw(f)
+		if err := t.Draw(f); err != nil {
+			return err
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return nil
+}
+
+// Close powers down and releases the display.
+func (t *TextView) Close() error {
+	if t == nil || t.dsp == nil || !t.ownsDisplay {
+		return nil
+	}
+	return t.dsp.Close()
 }

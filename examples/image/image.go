@@ -5,7 +5,9 @@ import (
 	"image/color"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/rubiojr/go-pirateaudio/display"
 )
@@ -13,12 +15,14 @@ import (
 func main() {
 	dsp, err := display.Init()
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
 	defer dsp.Close()
 
 	// Set the screen color to white
-	dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
+	if err := dsp.FillScreen(color.RGBA{R: 255, G: 255, B: 255, A: 255}); err != nil {
+		log.Fatal(err)
+	}
 
 	path, err := os.Getwd()
 	if err != nil {
@@ -31,6 +35,15 @@ func main() {
 	defer img.Close()
 
 	// Rotate before pushing pixels, so the image appears rotated
-	dsp.Rotate(display.ROTATION_180)
-	dsp.DrawImage(img)
+	if err := dsp.Rotate(display.ROTATION_270); err != nil {
+		log.Fatal(err)
+	}
+	if err := dsp.DrawImage(img); err != nil {
+		log.Fatal(err)
+	}
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	<-stop
 }

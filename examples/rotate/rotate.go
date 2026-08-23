@@ -2,10 +2,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image/color"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/rubiojr/go-pirateaudio/buttons"
 	"github.com/rubiojr/go-pirateaudio/display"
@@ -19,27 +22,20 @@ func main() {
 
 	dsp, err := display.Init()
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
 	defer dsp.Close()
 
-	dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
+	if err := dsp.FillScreen(color.RGBA{A: 255}); err != nil {
+		log.Fatal(err)
+	}
 
-	var rotation display.Rotation
-	rotation = 0
+	rotation := display.NO_ROTATION
+	events := make(chan struct{}, 1)
 	buttonA, err := buttons.OnButtonAPressed(func() {
-		dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
-		// Rotate before pushing pixels, so the image appears rotated
-		dsp.Rotate(rotation)
-		img, err := os.Open(os.Args[1])
-		if err != nil {
-			log.Fatal(err)
-		}
-		defer img.Close()
-		dsp.DrawImage(img)
-		rotation++
-		if rotation > 3 {
-			rotation = 0
+		select {
+		case events <- struct{}{}:
+		default:
 		}
 	})
 	if err != nil {
@@ -47,5 +43,33 @@ func main() {
 	}
 	defer buttonA.Close()
 
-	select {}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-events:
+			if err := drawImage(dsp, os.Args[1], rotation); err != nil {
+				log.Printf("draw image: %v", err)
+				continue
+			}
+			rotation = (rotation + 1) % 4
+		}
+	}
+}
+
+func drawImage(dsp *display.Display, path string, rotation display.Rotation) error {
+	if err := dsp.FillScreen(color.RGBA{A: 255}); err != nil {
+		return err
+	}
+	if err := dsp.Rotate(rotation); err != nil {
+		return err
+	}
+	img, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer img.Close()
+	return dsp.DrawImage(img)
 }

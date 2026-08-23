@@ -57,18 +57,26 @@ func (b *Button) Close() error {
 	return b.closeErr
 }
 
+// OnButtonAPressed registers fn for A button presses.
+// The callback runs on the GPIO event goroutine and should return promptly.
 func OnButtonAPressed(fn func(), options ...Option) (*Button, error) {
 	return onButtonPressed(5, fn, options...)
 }
 
+// OnButtonBPressed registers fn for B button presses.
+// The callback runs on the GPIO event goroutine and should return promptly.
 func OnButtonBPressed(fn func(), options ...Option) (*Button, error) {
 	return onButtonPressed(6, fn, options...)
 }
 
+// OnButtonXPressed registers fn for X button presses.
+// The callback runs on the GPIO event goroutine and should return promptly.
 func OnButtonXPressed(fn func(), options ...Option) (*Button, error) {
 	return onButtonPressed(16, fn, options...)
 }
 
+// OnButtonYPressed registers fn for Y button presses.
+// The callback runs on the GPIO event goroutine and should return promptly.
 func OnButtonYPressed(fn func(), options ...Option) (*Button, error) {
 	return onButtonPressed(24, fn, options...)
 }

@@ -5,7 +5,7 @@ type Rotation uint8
 const (
 	// REGISTERS
 
-	// System function comand table 1
+	// System function command table 1
 	NOP       = 0x00
 	SWRESET   = 0x01
 	RDDID     = 0x04
@@ -13,7 +13,8 @@ const (
 	RDDPM     = 0x0A
 	RDDMADCTL = 0x0B
 	RDDCOLMOD = 0x0C
-	DDDIM     = 0x0D
+	RDDIM     = 0x0D
+	DDDIM     = RDDIM // Deprecated: use RDDIM.
 	RDDSM     = 0x0E
 	RDDSDR    = 0x0F
 	SLPIN     = 0x10
@@ -55,7 +56,7 @@ const (
 	RDID2     = 0xDB
 	RDID3     = 0xDC
 
-	// System function comand table 1
+	// System function command table 2
 	RAMCTRL   = 0xB0
 	RGBCTRL   = 0xB1
 	PORCTRL   = 0xB2
@@ -144,13 +145,16 @@ const (
 	FRAMERATE_39  = 0x1F
 
 	// LCMCTRL bits
-	LCMCTRL_XMY  = 0x40 // XOR MY setting in MADCTL
-	LCMCTRL_XBGR = 0x20 // XOR RGB setting in MADCTL
-	LCMCTRL_XREV = 0x10 // XOR inverse setting in INVON
-	LCMCTRL_XMH  = 0x08 // Reverse source output order and only support RGB interface without RAM mode
-	LMCTRL_XMV   = 0x04 // XOR MV setting in MADCTL
-	LMCTRL_XMX   = 0x02 // XOR MX setting in MADCTL
-	LMCTRL_XGS   = 0x01 // XOR GS setting in GATECTRL
+	LCMCTRL_XMY  = 0x40        // XOR MY setting in MADCTL
+	LCMCTRL_XBGR = 0x20        // XOR RGB setting in MADCTL
+	LCMCTRL_XREV = 0x10        // XOR inverse setting in INVON
+	LCMCTRL_XMH  = 0x08        // Reverse source output order and only support RGB interface without RAM mode
+	LCMCTRL_XMV  = 0x04        // XOR MV setting in MADCTL
+	LCMCTRL_XMX  = 0x02        // XOR MX setting in MADCTL
+	LCMCTRL_XGS  = 0x01        // XOR GS setting in GATECTRL
+	LMCTRL_XMV   = LCMCTRL_XMV // Deprecated: use LCMCTRL_XMV.
+	LMCTRL_XMX   = LCMCTRL_XMX // Deprecated: use LCMCTRL_XMX.
+	LMCTRL_XGS   = LCMCTRL_XGS // Deprecated: use LCMCTRL_XGS.
 
 	// MADCTL bits
 	MADCTL_MY_TB   = 0x00 // Page address order top to bottom
@@ -196,7 +200,7 @@ func defaultPowerCtrl() []byte {
 	return []byte{0xA4, 0xA1}
 }
 
-func defaulVCOMSOffsetSet() uint8 {
+func defaultVCOMSOffsetSet() uint8 {
 	return 0x37 // VCOMS OFFSET(V) = 0.575
 }
 
@@ -206,8 +210,4 @@ func defaultVDVSet() uint8 {
 
 func defaultVRHSet() uint8 {
 	return 0x12 // VAP(GVDD) (V) = 4.45+(vcom+vcom offset+0.5vdv)
-}
-
-func verticalScrollOffset(offset int) []byte {
-	return []byte{0x00, uint8(offset)}
 }

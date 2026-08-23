@@ -43,11 +43,14 @@ Alternatively, set `textview.Options.FontPath` to another TrueType font file.
 
 The driver package for the 240x240px [Pirate Audio display](https://shop.pimoroni.com/products/pirate-audio-headphone-amp).
 
-Heavily based on the [TinyGo](https://github.com/tinygo-org/drivers/tree/e376785596dc8269f3e8aa42a9bf75fb1457febc/st7789) driver, modified to work with mainline Go, using [periph.io](https://periph.io) to interface with the Raspberry PI (SPI/GPIO).
+The controller and drawing logic is adapted from the current
+[TinyGo ST7789 driver](https://github.com/tinygo-org/drivers/tree/release/st7789)
+for mainline Go and [periph.io](https://periph.io). Initialization and wiring use
+Pimoroni's Pirate Audio defaults.
 
 Also used the [Python driver](https://github.com/pimoroni/st7789-python) by [Philip Howard](https://github.com/Gadgetoid) as a reference.
 
-### Drawing an Image on the display
+### Drawing an image on the display
 
 ```Go
 // Display a rotated image the display
@@ -70,12 +73,14 @@ func main() {
 
 	dsp, err := display.Init()
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
 	defer dsp.Close()
 
 	// Set the screen color to white
-	dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
+	if err := dsp.FillScreen(color.RGBA{R: 255, G: 255, B: 255, A: 255}); err != nil {
+		log.Fatal(err)
+	}
 
 	img, err := os.Open(os.Args[1])
 	if err != nil {
@@ -84,10 +89,30 @@ func main() {
 	defer img.Close()
 
 	// Rotate before pushing pixels, so the image appears rotated
-	dsp.Rotate(display.ROTATION_180)
-	dsp.DrawImage(img)
+	if err := dsp.Rotate(display.ROTATION_270); err != nil {
+		log.Fatal(err)
+	}
+	if err := dsp.DrawImage(img); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
+
+### Interactive graphics demo
+
+The interactive example draws a geometric dashboard and uses all four buttons:
+
+- A changes the color palette.
+- B changes the number of shapes.
+- X rotates the display.
+- Y toggles display inversion.
+
+```shell
+go run ./examples/interactive
+```
+
+Button callbacks only enqueue input; drawing remains serialized in the main
+event loop.
 
 ### Controlling the hardware buttons (A,B,X,Y)
 
@@ -148,58 +173,10 @@ func main() {
 
 ![](images/rotate.gif)
 
-```Go
-// Rotate an image pressing the 'A' hardware button
-package main
+The rotate example redraws an image whenever A is pressed:
 
-import (
-	"fmt"
-	"image/color"
-	"log"
-	"os"
-
-	"github.com/rubiojr/go-pirateaudio/buttons"
-	"github.com/rubiojr/go-pirateaudio/display"
-)
-
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: %s <img-path>\n", os.Args[0])
-		os.Exit(1)
-	}
-
-	dsp, err := display.Init()
-	if err != nil {
-		panic(err)
-	}
-	defer dsp.Close()
-
-	dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
-
-	var rotation display.Rotation
-	rotation = 0
-	buttonA, err := buttons.OnButtonAPressed(func() {
-		dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
-		// Rotate before pushing pixels, so the image appears rotated
-		dsp.Rotate(rotation)
-		img, err := os.Open(os.Args[1])
-		if err != nil {
-			log.Fatal(err)
-		}
-		defer img.Close()
-		dsp.DrawImage(img)
-		rotation++
-		if rotation > 3 {
-			rotation = 0
-		}
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer buttonA.Close()
-
-	select {}
-}
+```shell
+go run ./examples/rotate path/to/240x240.png
 ```
 
 ### Drawing text
@@ -210,6 +187,7 @@ func main() {
 package main
 
 import (
+	"log"
 	"time"
 
 	"github.com/rubiojr/go-pirateaudio/textview"
@@ -218,13 +196,25 @@ import (
 func main() {
 	opts := textview.DefaultOpts
 	opts.FGColor = textview.GREEN
-	tv := textview.NewWithOptions(opts)
-	tv.Draw("")
+	tv, err := textview.OpenWithOptions(opts)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tv.Close()
+	if err := tv.Draw(""); err != nil {
+		log.Fatal(err)
+	}
 	time.Sleep(3 * time.Second)
-	tv.DrawChars("Wake up, Neo...")
+	if err := tv.DrawChars("Wake up, Neo..."); err != nil {
+		log.Fatal(err)
+	}
 	time.Sleep(3 * time.Second)
-	tv.DrawChars("The Matrix has you...")
+	if err := tv.DrawChars("The Matrix has you..."); err != nil {
+		log.Fatal(err)
+	}
 	time.Sleep(3 * time.Second)
-	tv.DrawChars("Follow the white rabbit.")
+	if err := tv.DrawChars("Follow the white rabbit."); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
