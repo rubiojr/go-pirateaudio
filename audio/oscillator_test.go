@@ -22,6 +22,29 @@ func TestSineWave(t *testing.T) {
 	}
 }
 
+func TestBasicWaveforms(t *testing.T) {
+	tests := []struct {
+		name     string
+		waveform Waveform
+		expected []float64
+	}{
+		{name: "square", waveform: WaveSquare, expected: []float64{1, 1, 1, 1, -1, -1, -1, -1}},
+		{name: "triangle", waveform: WaveTriangle, expected: []float64{-1, -0.5, 0, 0.5, 1, 0.5, 0, -0.5}},
+		{name: "saw", waveform: WaveSaw, expected: []float64{-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stream, err := Oscillator(8, test.waveform, 1)
+			require.NoError(t, err)
+			samples := make([][2]float64, len(test.expected))
+			stream.Stream(samples)
+			for index, expected := range test.expected {
+				assert.Equal(t, [2]float64{expected, expected}, samples[index])
+			}
+		})
+	}
+}
+
 func TestOscillatorsCreateIndependentStreams(t *testing.T) {
 	first, err := Saw(8, 2)
 	require.NoError(t, err)
@@ -33,6 +56,34 @@ func TestOscillatorsCreateIndependentStreams(t *testing.T) {
 	first.Stream(firstSamples)
 	second.Stream(secondSamples)
 	assert.Equal(t, firstSamples, secondSamples)
+}
+
+func TestOscillatorsPreservePhaseAcrossBuffers(t *testing.T) {
+	for waveform := WaveSine; waveform <= WaveSaw; waveform++ {
+		t.Run(waveformName(waveform), func(t *testing.T) {
+			continuous, err := Oscillator(48_000, waveform, 440)
+			require.NoError(t, err)
+			want := make([][2]float64, 17)
+			continuous.Stream(want)
+
+			chunked, err := Oscillator(48_000, waveform, 440)
+			require.NoError(t, err)
+			got := make([][2]float64, 17)
+			chunked.Stream(got[:3])
+			chunked.Stream(got[3:8])
+			chunked.Stream(got[8:])
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestOscillatorInvalidInternalWaveformWritesSilence(t *testing.T) {
+	stream := &oscillatorStreamer{waveform: Waveform(99)}
+	samples := [][2]float64{{1, 1}}
+	n, ok := stream.Stream(samples)
+	assert.Equal(t, 1, n)
+	assert.True(t, ok)
+	assert.Equal(t, [2]float64{}, samples[0])
 }
 
 func TestNoiseIsDeterministic(t *testing.T) {
@@ -57,4 +108,24 @@ func TestOscillatorRejectsInvalidConfiguration(t *testing.T) {
 	assert.Error(t, err)
 	_, err = Sine(48_000, 24_000)
 	assert.Error(t, err)
+}
+
+func BenchmarkOscillatorStream(b *testing.B) {
+	for waveform := WaveSine; waveform <= WaveSaw; waveform++ {
+		b.Run(waveformName(waveform), func(b *testing.B) {
+			stream, err := Oscillator(DefaultSampleRate, waveform, 440)
+			require.NoError(b, err)
+			samples := make([][2]float64, defaultPeriodSize)
+			b.SetBytes(int64(len(samples) * 16))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				stream.Stream(samples)
+			}
+		})
+	}
+}
+
+func waveformName(waveform Waveform) string {
+	return []string{"sine", "square", "triangle", "saw"}[waveform]
 }

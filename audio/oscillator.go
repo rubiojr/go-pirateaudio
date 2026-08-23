@@ -37,7 +37,9 @@ func Oscillator(sampleRate beep.SampleRate, waveform Waveform, frequency float64
 		step:     frequency / float64(sampleRate),
 		cosine:   1,
 	}
-	stream.sineStep, stream.cosineStep = math.Sincos(2 * math.Pi * stream.step)
+	if waveform == WaveSine {
+		stream.sineStep, stream.cosineStep = math.Sincos(2 * math.Pi * stream.step)
+	}
 	return stream, nil
 }
 
@@ -68,49 +70,79 @@ type oscillatorStreamer struct {
 }
 
 func (s *oscillatorStreamer) Stream(samples [][2]float64) (int, bool) {
-	for i := range samples {
-		sample := s.sample()
-		samples[i] = [2]float64{sample, sample}
+	switch s.waveform {
+	case WaveSine:
+		s.streamSine(samples)
+	case WaveSquare:
+		s.streamSquare(samples)
+	case WaveTriangle:
+		s.streamTriangle(samples)
+	case WaveSaw:
+		s.streamSaw(samples)
+	default:
+		clear(samples)
 	}
 	return len(samples), true
 }
 
+func (s *oscillatorStreamer) streamSine(samples [][2]float64) {
+	sine, cosine := s.sine, s.cosine
+	for i := range samples {
+		samples[i] = [2]float64{sine, sine}
+		sine, cosine = sine*s.cosineStep+cosine*s.sineStep, cosine*s.cosineStep-sine*s.sineStep
+	}
+	s.sine, s.cosine = sine, cosine
+}
+
+func (s *oscillatorStreamer) streamSquare(samples [][2]float64) {
+	phase := s.phase
+	for i := range samples {
+		sample := -1.0
+		if phase < 0.5 {
+			sample = 1
+		}
+		samples[i] = [2]float64{sample, sample}
+		phase += s.step
+		// Oscillator validation keeps step below 0.5, so one wrap is enough.
+		if phase >= 1 {
+			phase--
+		}
+	}
+	s.phase = phase
+}
+
+func (s *oscillatorStreamer) streamTriangle(samples [][2]float64) {
+	phase := s.phase
+	for i := range samples {
+		sample := 3 - 4*phase
+		if phase < 0.5 {
+			sample = 4*phase - 1
+		}
+		samples[i] = [2]float64{sample, sample}
+		phase += s.step
+		// Oscillator validation keeps step below 0.5, so one wrap is enough.
+		if phase >= 1 {
+			phase--
+		}
+	}
+	s.phase = phase
+}
+
+func (s *oscillatorStreamer) streamSaw(samples [][2]float64) {
+	phase := s.phase
+	for i := range samples {
+		sample := 2*phase - 1
+		samples[i] = [2]float64{sample, sample}
+		phase += s.step
+		// Oscillator validation keeps step below 0.5, so one wrap is enough.
+		if phase >= 1 {
+			phase--
+		}
+	}
+	s.phase = phase
+}
+
 func (s *oscillatorStreamer) Err() error { return nil }
-
-func (s *oscillatorStreamer) sample() float64 {
-	if s.waveform == WaveSine {
-		sample := s.sine
-		s.sine, s.cosine = s.sine*s.cosineStep+s.cosine*s.sineStep, s.cosine*s.cosineStep-s.sine*s.sineStep
-		return sample
-	}
-	sample := oscillatorSample(s.waveform, s.phase)
-	s.phase += s.step
-	if s.phase >= 1 {
-		s.phase--
-	}
-	return sample
-}
-
-func oscillatorSample(waveform Waveform, phase float64) float64 {
-	switch waveform {
-	case WaveSine:
-		return math.Sin(2 * math.Pi * phase)
-	case WaveSquare:
-		if phase < 0.5 {
-			return 1
-		}
-		return -1
-	case WaveTriangle:
-		if phase < 0.5 {
-			return 4*phase - 1
-		}
-		return 3 - 4*phase
-	case WaveSaw:
-		return 2*phase - 1
-	default:
-		return 0
-	}
-}
 
 // Noise returns an infinite deterministic stereo white-noise stream.
 func Noise(seed int64) beep.Streamer {
