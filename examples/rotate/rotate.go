@@ -6,10 +6,9 @@ import (
 	"image/color"
 	"log"
 	"os"
-	"time"
 
-	"github.com/pacsui/go-pirateaudio/buttons"
-	"github.com/pacsui/go-pirateaudio/display"
+	"github.com/rubiojr/go-pirateaudio/buttons"
+	"github.com/rubiojr/go-pirateaudio/display"
 )
 
 func main() {
@@ -28,7 +27,7 @@ func main() {
 
 	var rotation display.Rotation
 	rotation = 0
-	buttons.OnButtonAPressed(func() {
+	buttonA, err := buttons.OnButtonAPressed(func() {
 		dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
 		// Rotate before pushing pixels, so the image appears rotated
 		dsp.Rotate(rotation)
@@ -43,8 +42,10 @@ func main() {
 			rotation = 0
 		}
 	})
-
-	for {
-		time.Sleep(1)
+	if err != nil {
+		log.Fatal(err)
 	}
+	defer buttonA.Close()
+
+	select {}
 }

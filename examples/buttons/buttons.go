@@ -2,29 +2,43 @@ package main
 
 import (
 	"fmt"
-	"time"
+	"log"
 
-	"github.com/pacsui/go-pirateaudio/buttons"
+	"github.com/rubiojr/go-pirateaudio/buttons"
 )
 
 func main() {
-	buttons.OnButtonAPressed(func() {
+	buttonA, err := buttons.OnButtonAPressed(func() {
 		fmt.Println("Yo Dawg, A pressed")
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer buttonA.Close()
 
-	buttons.OnButtonXPressed(func() {
+	buttonX, err := buttons.OnButtonXPressed(func() {
 		fmt.Println("Yo Dawg, X pressed")
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer buttonX.Close()
 
-	buttons.OnButtonYPressed(func() {
+	buttonY, err := buttons.OnButtonYPressed(func() {
 		fmt.Println("Yo Dawg, Y pressed")
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer buttonY.Close()
 
-	buttons.OnButtonBPressed(func() {
+	buttonB, err := buttons.OnButtonBPressed(func() {
 		fmt.Println("Yo Dawg, B pressed")
 	})
-
-	for {
-		time.Sleep(1)
+	if err != nil {
+		log.Fatal(err)
 	}
+	defer buttonB.Close()
+
+	select {}
 }

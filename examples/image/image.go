@@ -7,7 +7,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/pacsui/go-pirateaudio/display"
+	"github.com/rubiojr/go-pirateaudio/display"
 )
 
 func main() {

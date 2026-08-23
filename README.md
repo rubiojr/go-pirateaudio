@@ -60,36 +60,56 @@ func main() {
 
 ### Controlling the hardware buttons (A,B,X,Y)
 
+Button registrations locate their `GPIO<n>` line across the available GPIO
+chips, which supports both pre-Pi 5 and Pi 5 layouts. On systems without named
+GPIO lines, pass `buttons.WithChip("gpiochip0")` (or the appropriate chip).
+Hardware debounce defaults to 100 ms; use `buttons.WithDebounce(0)` to disable
+it. Kernels using GPIO uAPI v1 automatically fall back to no debounce.
+
 ```Go
 package main
 
 import (
 	"fmt"
-	"time"
+	"log"
 
 	"github.com/rubiojr/go-pirateaudio/buttons"
 )
 
 func main() {
-	buttons.OnButtonAPressed(func() {
+	buttonA, err := buttons.OnButtonAPressed(func() {
 		fmt.Println("Yo Dawg, A pressed")
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer buttonA.Close()
 
-	buttons.OnButtonXPressed(func() {
+	buttonX, err := buttons.OnButtonXPressed(func() {
 		fmt.Println("Yo Dawg, X pressed")
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer buttonX.Close()
 
-	buttons.OnButtonYPressed(func() {
+	buttonY, err := buttons.OnButtonYPressed(func() {
 		fmt.Println("Yo Dawg, Y pressed")
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer buttonY.Close()
 
-	buttons.OnButtonBPressed(func() {
+	buttonB, err := buttons.OnButtonBPressed(func() {
 		fmt.Println("Yo Dawg, B pressed")
 	})
-
-	for {
-		time.Sleep(1)
+	if err != nil {
+		log.Fatal(err)
 	}
+	defer buttonB.Close()
+
+	select {}
 }
 ```
 
@@ -106,7 +126,6 @@ import (
 	"image/color"
 	"log"
 	"os"
-	"time"
 
 	"github.com/rubiojr/go-pirateaudio/buttons"
 	"github.com/rubiojr/go-pirateaudio/display"
@@ -128,7 +147,7 @@ func main() {
 
 	var rotation display.Rotation
 	rotation = 0
-	buttons.OnButtonAPressed(func() {
+	buttonA, err := buttons.OnButtonAPressed(func() {
 		dsp.FillScreen(color.RGBA{R: 0, G: 0, B: 0, A: 0})
 		// Rotate before pushing pixels, so the image appears rotated
 		dsp.Rotate(rotation)
@@ -143,10 +162,12 @@ func main() {
 			rotation = 0
 		}
 	})
-
-	for {
-		time.Sleep(1)
+	if err != nil {
+		log.Fatal(err)
 	}
+	defer buttonA.Close()
+
+	select {}
 }
 ```
 
